@@ -357,7 +357,7 @@ def feedback(case: Case, assessment: Dict[str, Any]) -> Dict[str, Any]:
         a for a in chosen if a in SPECIFIC_ACTIONS and not needed.intersection(SPECIFIC_ACTIONS[a])
         and not (a == "hf_therapy" and "cardiac_monitoring" in needed)]
     why = "; ".join((["Missing: " + "; ".join(x["detail"] for x in ae)] if ae else []) +
-                    (["Not indicated here: " + ", ".join(ACTION_LABELS[a].lower() for a in extra)] if extra else []))
+                    (["Not indicated here: " + "; ".join(_not_indicated(a, case) for a in extra)] if extra else []))
     rows.append({"item": "Management steps", "group": "actions",
                  "yours": ", ".join(ACTION_LABELS[a] for a in chosen) or "none",
                  "guideline": "; ".join(key["required_actions"]) or "none required",
@@ -383,6 +383,42 @@ def feedback(case: Case, assessment: Dict[str, Any]) -> Dict[str, Any]:
     return {"rows": rows, "score": round(100 * n_ok / len(counted)), "safe": safe,
             "n_unsafe": max(len(unsafe), 0 if safe else 1), "errors": errs, "codes": codes, "key": key, "tips": tips,
             "under_review": case.dataset == "A"}
+
+
+def _lower_first(text: str) -> str:
+    """'Start IV antibiotics' -> 'start IV antibiotics' (only the first letter, so IV, G-CSF stay as they are)."""
+    return text[:1].lower() + text[1:]
+
+
+def _not_indicated(action: str, case: Case) -> str:
+    """An action the trainee chose that the guidelines do not ask for, with the reason from the record."""
+    label = _lower_first(ACTION_LABELS[action])
+    p = case.ref.get("_patient")
+    reason = ""
+    if action in ("antibiotics", "cultures"):
+        lab = p.get_latest_labs() if p is not None else None
+        anc = getattr(lab, "anc_cells_per_ul", None) if lab else None
+        temps = [v.temperature_c for v in (getattr(p, "vitals", None) or []) if v.temperature_c is not None]
+        maxt = max(temps) if temps else None
+        parts = []
+        if maxt is not None and maxt < 38.0:
+            parts.append("no fever")
+        elif maxt is not None:
+            parts.append("fever, but not febrile neutropenia")
+        if anc is not None and anc >= 1500:
+            parts.append("neutrophils normal")
+        elif anc is not None and anc >= 1000:
+            parts.append("neutrophils above 1000/uL")
+        reason = ", ".join(parts) or "no febrile neutropenia"
+    elif action == "hf_therapy":
+        reason = "no heart damage that needs treatment under ESC 2022"
+    elif action == "interaction":
+        reason = "no trastuzumab now or within the 210-day washout"
+    elif action == "dose_reduction":
+        bili = (case.ref.get("dose") or {}).get("total_bilirubin_mg_dl")
+        reason = (f"bilirubin {bili:g} mg/dL, below 1.2" if isinstance(bili, (int, float)) and bili < 1.2
+                  else "no dose rule applies here")
+    return f"{label} ({reason})" if reason else label
 
 
 def model_answer(case: Case) -> Dict[str, Any]:
